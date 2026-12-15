@@ -47,9 +47,13 @@ openssl x509 -req -in rabbit.csr -CA /etc/kubernetes/pki/ca.crt -CAkey /etc/kube
 
 ### Create a kubeconfig
 
-After the keys have been generated, a new kubeconfig file can be created for this user. The admin kubeconfig `/etc/kubernetes/admin.conf` can be used to determine the cluster name kube-apiserver address.
+After the keys have been generated, a new kubeconfig file can be created for this user. The cluster name and kube-apiserver address are read from the admin kubeconfig `/etc/kubernetes/admin.conf`.
 
 ```bash
+
+# get the cluster name and kube-apiserver address from the admin kubeconfig
+export CLUSTER_NAME=$(kubectl --kubeconfig=/etc/kubernetes/admin.conf config view -o jsonpath='{.clusters[0].name}')
+export SERVER_ADDRESS=$(kubectl --kubeconfig=/etc/kubernetes/admin.conf config view -o jsonpath='{.clusters[0].cluster.server}')
 
 # create a new kubeconfig with the server information
 kubectl config set-cluster $CLUSTER_NAME --kubeconfig=/tmp/rabbit/rabbit.conf --server=$SERVER_ADDRESS --certificate-authority=/etc/kubernetes/pki/ca.crt --embed-certs=true
@@ -59,13 +63,20 @@ kubectl config set-credentials $USERNAME --kubeconfig=/tmp/rabbit/rabbit.conf --
 
 # add a context
 kubectl config set-context $USERNAME --kubeconfig=/tmp/rabbit/rabbit.conf --cluster=$CLUSTER_NAME --user=$USERNAME
+
+# make it the current context
+kubectl config use-context $USERNAME --kubeconfig=/tmp/rabbit/rabbit.conf
 ```
+
+The kube-apiserver address in the kubeconfig must be resolvable and reachable from the machine where the kubeconfig will be used, which may not be the node where it was generated.
 
 The kubeconfig file should be placed in a location where HPE employees have read access to it.
 
 ### Create ClusterRole and ClusterRoleBinding
 
-The next step is to create ClusterRole and ClusterRoleBinding resources. The ClusterRole provided allows viewing all cluster and namespace scoped resources, but disallows creating, deleting, or modifying any resources.
+The next step is to create ClusterRole and ClusterRoleBinding resources. The ClusterRole provided allows viewing the listed cluster and namespace scoped resources, but disallows creating, deleting, or modifying any resources.
+
+The core resources are listed by name so that Secrets are not included. The Secrets on a system hold service account tokens that allow far more than view only access. Other API groups can be added to the second rule as needed.
 
 ClusterRole
 
@@ -75,9 +86,42 @@ kind: ClusterRole
 metadata:
   name: hpe-viewer
 rules:
-  - apiGroups: [ "*" ]
+  - apiGroups: [ "" ]
+    resources:
+      - configmaps
+      - endpoints
+      - events
+      - limitranges
+      - namespaces
+      - nodes
+      - persistentvolumeclaims
+      - persistentvolumes
+      - pods
+      - pods/log
+      - replicationcontrollers
+      - resourcequotas
+      - serviceaccounts
+      - services
+    verbs: [ get, list, watch ]
+  - apiGroups:
+      - admissionregistration.k8s.io
+      - apiextensions.k8s.io
+      - apps
+      - autoscaling
+      - batch
+      - cert-manager.io
+      - coordination.k8s.io
+      - dataworkflowservices.github.io
+      - discovery.k8s.io
+      - kubeflow.org
+      - lus.cray.hpe.com
+      - migration.k8s.io
+      - nnf.cray.hpe.com
+      - rbac.authorization.k8s.io
+      - storage.k8s.io
+      - storagemigration.k8s.io
     resources: [ "*" ]
-    verbs: [ get, list ]
+    verbs: [ get, list, watch ]
 ```
 
 ClusterRoleBinding
@@ -99,12 +143,23 @@ roleRef:
 
 Both of these resources can be created using the `kubectl apply` command.
 
+Kubernetes does not support revoking a client certificate. After the kubeconfig file has been distributed, the way to remove this access before the certificate expires is to delete the `hpe-viewer` ClusterRoleBinding.
+
 ### Testing
 
-Get, List, Create, Delete, and Modify operations can be tested as the "hpe" user by setting the KUBECONFIG environment variable to use the new kubeconfig file. Get and List should be the only allowed operations. Other operations should fail with a "forbidden" error.
+Get, List, Watch, Create, Delete, and Modify operations can be tested as the "hpe" user by setting the KUBECONFIG environment variable to use the new kubeconfig file. Get, List, and Watch should be the only allowed operations. Other operations, and any access to Secrets, should fail with a "forbidden" error.
 
 ```bash
-export KUBECONFIG=/tmp/hpe/hpe.conf
+export KUBECONFIG=/tmp/rabbit/rabbit.conf
+
+# these are allowed
+kubectl get nodes
+kubectl get workflows -A
+kubectl auth can-i watch workflows -A
+
+# these are not allowed
+kubectl get secrets -A
+kubectl auth can-i delete workflows -A
 ```
 
 ## RBAC for Workload Manager (WLM)
